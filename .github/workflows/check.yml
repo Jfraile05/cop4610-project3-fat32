@@ -1,0 +1,38 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.75.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust tools
+        run: >-
+          rustup toolchain install 1.75.0 --profile minimal
+          --component rustfmt --component clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check --config max_width=99
+      - name: Check warnings
+        run: cargo clippy --offline --locked --all-targets -- -D warnings
+      - name: Build
+        run: make
+      - name: Run tests
+        run: make test
+      - name: Check a FAT32 image with independent tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y dosfstools mtools
+          mkfs.fat -C -F 32 /tmp/filesys-ci.img 65536
+          sh tests/check-image.sh /tmp/filesys-ci.img

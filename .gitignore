@@ -1,0 +1,5 @@
+/target/
+/bin/
+*.img
+*.tar.gz
+.DS_Store

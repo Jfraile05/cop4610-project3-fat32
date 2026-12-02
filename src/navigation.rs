@@ -1,7 +1,10 @@
+//! Parts 1 and 2: `info`, `cd`, and `ls`.
+
 use crate::shell::Shell;
 use crate::Result;
 
 impl Shell {
+    /// `info`: prints the six required boot sector and image fields, one per line.
     pub(crate) fn info(&self) -> String {
         let boot = &self.fs.disk.boot;
         format!(
@@ -16,6 +19,8 @@ impl Shell {
         )
     }
 
+    /// `cd DIRNAME`: moves into a subdirectory, or up one level with `..`. `cd ..` at the
+    /// root stays at the root.
     pub(crate) fn cd(&mut self, name: &str) -> Result<()> {
         if name == "." {
             return Ok(());
@@ -30,6 +35,7 @@ impl Shell {
         if !entry.is_directory() {
             return Err(format!("{} is not a directory", name));
         }
+        // A directory that is already on the path means the image has a cycle.
         if self
             .directories
             .iter()
@@ -37,20 +43,34 @@ impl Shell {
         {
             return Err("Corrupt directory: cycle in directory tree".into());
         }
+        // Read the target once so a broken directory fails here, before we move into it.
         self.fs.entries(entry.cluster())?;
         self.directories.push((entry.name(), entry.cluster()));
         Ok(())
     }
 
+    /// `ls`: prints each name in the current directory, one per line, including `.` and
+    /// `..`. FAT32 does not store those two entries in the root, so they are printed there.
     pub(crate) fn ls(&self) -> Result<String> {
+        let entries = self.fs.entries(self.cwd())?;
         let mut result = String::new();
-        for entry in self.fs.entries(self.cwd())? {
+        if self.directories.len() == 1 {
+            for name in [".", ".."] {
+                if !entries.iter().any(|entry| entry.name() == name) {
+                    result.push_str(name);
+                    result.push('\n');
+                }
+            }
+        }
+        for entry in entries {
             result.push_str(&entry.name());
             result.push('\n');
         }
         Ok(result)
     }
 
+    /// For `mv`: the cluster of `name` if it is a directory (`.` and `..` included), `None`
+    /// if nothing has that name (so `mv` renames), or an error if it is a file.
     pub(crate) fn destination_directory(&self, name: &str) -> Result<Option<u32>> {
         if name == "." {
             return Ok(Some(self.cwd()));

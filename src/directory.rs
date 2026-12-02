@@ -1,15 +1,23 @@
+//! 32-byte short directory entries, directory listing and growth, and reading and writing
+//! file data through a cluster chain.
+
 use crate::boot::{u16_at, u32_at};
 use crate::fat::FileSystem;
 use crate::Result;
 
+/// One short (8.3) directory entry and where it lives in the image.
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// Byte offset of this entry in the image; also identifies the file in the open table.
     pub offset: usize,
+    /// The 32 bytes as stored on disk.
     pub raw: [u8; 32],
+    /// Offsets of the long-name records just before this entry, removed along with it.
     pub long_entries: Vec<usize>,
 }
 
 impl Entry {
+    /// Name as `BASE` or `BASE.EXT`, with the space padding removed.
     pub fn name(&self) -> String {
         let base = String::from_utf8_lossy(&self.raw[..8])
             .trim_end()
@@ -24,10 +32,12 @@ impl Entry {
         }
     }
 
+    /// True when the directory attribute (0x10) is set.
     pub fn is_directory(&self) -> bool {
         self.raw[11] & 0x10 != 0
     }
 
+    /// Errors if the read-only attribute (0x01) is set.
     pub fn check_writable(&self) -> Result<()> {
         if self.raw[11] & 1 != 0 {
             return Err(format!("{} has the read-only attribute", self.name()));
@@ -35,15 +45,18 @@ impl Entry {
         Ok(())
     }
 
+    /// First cluster, stored as a high half at bytes 20-21 and a low half at bytes 26-27.
     pub fn cluster(&self) -> u32 {
         ((u16_at(&self.raw, 20) as u32) << 16 | u16_at(&self.raw, 26) as u32) & 0x0fff_ffff
     }
 
+    /// Stores the first cluster in its two halves.
     pub fn set_cluster(&mut self, cluster: u32) {
         self.raw[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
         self.raw[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
     }
 
+    /// File size in bytes. Always 0 for directories.
     pub fn size(&self) -> u32 {
         u32_at(&self.raw, 28)
     }
@@ -52,6 +65,7 @@ impl Entry {
         self.raw[28..32].copy_from_slice(&size.to_le_bytes());
     }
 
+    /// New entry with a directory (0x10) or archive (0x20) attribute. Timestamps stay 0.
     pub fn new(name: [u8; 11], directory: bool, cluster: u32) -> Self {
         let mut entry = Self {
             offset: 0,
@@ -65,10 +79,12 @@ impl Entry {
     }
 }
 
+/// Converts a user-typed name into the 11-byte, space-padded, uppercase form stored on disk.
 pub fn short_name(name: &str) -> Result<[u8; 11]> {
     let mut parts = name.split('.');
     let base = parts.next().unwrap_or("");
     let extension = parts.next();
+    // Characters allowed in short names besides letters and digits.
     let invalid = |part: &str| {
         part.bytes()
             .any(|byte| !byte.is_ascii_alphanumeric() && !b"$%'-_@~`!(){}^#&".contains(&byte))
@@ -90,6 +106,7 @@ pub fn short_name(name: &str) -> Result<[u8; 11]> {
 }
 
 impl FileSystem {
+    /// Byte offsets of every 32-byte slot in a directory, across all of its clusters.
     fn directory_slots(&self, directory: u32) -> Result<Vec<usize>> {
         if directory == 0 {
             return Err("Directory has no allocated cluster".into());
@@ -104,6 +121,9 @@ impl FileSystem {
         Ok(slots)
     }
 
+    /// Short entries in a directory, in on-disk order. Skips deleted slots (0xE5) and the
+    /// volume label, attaches long-name records to the entry they belong to, and stops at the
+    /// first 0x00 slot, which marks the end of the directory.
     pub fn entries(&self, directory: u32) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
         let mut long_entries = Vec::new();
@@ -116,10 +136,12 @@ impl FileSystem {
                 long_entries.clear();
                 continue;
             }
+            // Attribute 0x0F marks a long-name record.
             if bytes[11] == 0x0f {
                 long_entries.push(offset);
                 continue;
             }
+            // Attribute 0x08 marks the volume label, which is not a file.
             if bytes[11] & 0x08 == 0 {
                 let mut raw = [0; 32];
                 raw.copy_from_slice(bytes);
@@ -134,6 +156,7 @@ impl FileSystem {
         Ok(entries)
     }
 
+    /// Case-insensitive search for `name` in a directory.
     pub fn find(&self, directory: u32, name: &str) -> Result<Option<Entry>> {
         Ok(self
             .entries(directory)?
@@ -141,15 +164,19 @@ impl FileSystem {
             .find(|entry| entry.name().eq_ignore_ascii_case(name)))
     }
 
+    /// Like `find`, but a missing entry is an error.
     pub fn lookup(&self, directory: u32, name: &str) -> Result<Entry> {
         self.find(directory, name)?
             .ok_or_else(|| format!("{} does not exist", name))
     }
 
+    /// Writes an entry's 32 bytes back to where it was read from.
     pub fn save_entry(&mut self, entry: &Entry) -> Result<()> {
         self.disk.write(entry.offset, &entry.raw)
     }
 
+    /// Puts an entry in the first free or deleted slot. If the directory is full, links a
+    /// new zeroed cluster to the end of it and uses that.
     pub fn add_entry(&mut self, directory: u32, raw: &[u8; 32]) -> Result<()> {
         let slots = self.directory_slots(directory)?;
         for (index, offset) in slots.iter().enumerate() {
@@ -174,6 +201,8 @@ impl FileSystem {
         self.disk.write(offset, raw)
     }
 
+    /// Shared by `mkdir` and `creat`. A new file gets no cluster until data is written. A
+    /// new directory gets one cluster holding its `.` and `..` entries.
     pub fn create(&mut self, parent: u32, name: &str, directory: bool) -> Result<()> {
         let name_bytes = short_name(name)?;
         if self.find(parent, name)?.is_some() {
@@ -184,6 +213,7 @@ impl FileSystem {
         if directory {
             let offset = self.disk.boot.cluster_offset(cluster)?;
             let dot = Entry::new(*b".          ", true, cluster);
+            // A `..` entry that points at the root stores cluster 0.
             let parent_cluster = if parent == self.disk.boot.root_cluster {
                 0
             } else {
@@ -196,6 +226,7 @@ impl FileSystem {
         self.add_entry(parent, &entry.raw)
     }
 
+    /// Marks an entry's long-name records as deleted.
     pub fn remove_long_entries(&mut self, entry: &Entry) -> Result<()> {
         for offset in &entry.long_entries {
             self.disk.write(*offset, &[0xe5])?;
@@ -203,11 +234,14 @@ impl FileSystem {
         Ok(())
     }
 
+    /// Deletes an entry from its directory by writing 0xE5 to its first byte. Its clusters
+    /// must be freed separately.
     pub fn erase_entry(&mut self, entry: &Entry) -> Result<()> {
         self.remove_long_entries(entry)?;
         self.disk.write(entry.offset, &[0xe5])
     }
 
+    /// The entry's cluster chain, after checking that the chain is long enough for its size.
     pub fn file_chain(&self, entry: &Entry) -> Result<Vec<u32>> {
         let chain = self.chain(entry.cluster())?;
         if entry.size() as u64 > chain.len() as u64 * self.disk.boot.cluster_size() as u64 {
@@ -219,6 +253,8 @@ impl FileSystem {
         Ok(chain)
     }
 
+    /// Reads up to `count` bytes starting at `offset`, stopping at end of file. Data can
+    /// span several clusters, so it is copied one cluster piece at a time.
     pub fn read_file(&self, entry: &Entry, offset: u32, count: u64) -> Result<Vec<u8>> {
         if offset > entry.size() {
             return Err("Offset is past the end of the file".into());
@@ -241,6 +277,9 @@ impl FileSystem {
         Ok(data)
     }
 
+    /// Writes `bytes` at `offset`, allocating more clusters if the data goes past the end of
+    /// the chain. Grows the file size when needed; bytes after the write are left as they
+    /// were (no truncation).
     pub fn write_file(&mut self, entry: &mut Entry, offset: u32, bytes: &[u8]) -> Result<()> {
         entry.check_writable()?;
         if offset > entry.size() {
@@ -258,6 +297,7 @@ impl FileSystem {
         let needed = (end as usize + cluster_size - 1) / cluster_size;
         if needed > chain.len() {
             let extra = self.allocate(needed - chain.len())?;
+            // An empty file has no chain yet, so the new chain becomes its first cluster.
             if let Some(last) = chain.last() {
                 self.set_next(*last, extra[0])?;
             } else {

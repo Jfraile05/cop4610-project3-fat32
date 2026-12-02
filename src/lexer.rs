@@ -1,11 +1,16 @@
+//! Splits a command line into arguments. A double-quoted argument may contain spaces.
+
 use crate::Result;
 
+/// One argument and whether it was written in quotes (`write` requires a quoted string).
 #[derive(Debug, PartialEq)]
 pub struct Token {
     pub text: String,
     pub quoted: bool,
 }
 
+/// Splits on whitespace. Text between quotes is kept exactly, spaces included. Straight
+/// quotes and the curly quotes used in the assignment handout are both accepted.
 pub fn tokenize(line: &str) -> Result<Vec<Token>> {
     let mut chars = line.trim().chars().peekable();
     let mut tokens = Vec::new();

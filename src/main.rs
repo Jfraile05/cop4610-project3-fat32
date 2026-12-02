@@ -1,3 +1,5 @@
+//! Entry point: `./filesys IMAGE` mounts the image and runs the command loop.
+
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -5,6 +7,8 @@ use std::process;
 
 use filesys::shell::Shell;
 
+/// Opens the image named in argv[1], then reads and runs one command per line until
+/// `exit` or end of input. Command errors are printed and the loop continues.
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args_os().collect();
     if args.len() != 2 {
@@ -20,6 +24,7 @@ fn run() -> Result<(), String> {
         write!(output, "{}", shell.prompt()).map_err(|e| e.to_string())?;
         output.flush().map_err(|e| e.to_string())?;
         line.clear();
+        // read_line returns 0 at end of input (Ctrl-D or end of a piped file).
         if input.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
             break;
         }
@@ -31,6 +36,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Err(error) => {
+                // A failed write to the image file is fatal; any other error is just reported.
                 if shell.fs.disk.failed {
                     return Err(error);
                 }
@@ -41,6 +47,7 @@ fn run() -> Result<(), String> {
     output.flush().map_err(|e| e.to_string())
 }
 
+/// Exits with status 1 when the image cannot be opened or the shell stops on an error.
 fn main() {
     if let Err(error) = run() {
         eprintln!("Error: {}", error);

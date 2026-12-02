@@ -25,6 +25,7 @@ fn boot_navigation_and_argument_errors() {
     command(&mut shell, "cd .");
     command(&mut shell, "cd ..");
     command(&mut shell, "cd ..");
+    assert_eq!(command(&mut shell, "ls"), ".\n..\nONE\nFILE\n");
     let before = image.bytes();
     for invalid in [
         "cd FILE",
@@ -196,7 +197,7 @@ fn directories_grow_and_deleted_slots_are_reused() {
     command(&mut shell, "rm F15");
     command(&mut shell, "creat REUSED");
     assert_eq!(shell.fs.lookup(2, "REUSED").unwrap().offset, old_offset);
-    assert_eq!(command(&mut shell, "ls").lines().count(), 50);
+    assert_eq!(command(&mut shell, "ls").lines().count(), 52);
     command(&mut shell, "mkdir DIR");
     command(&mut shell, "cd DIR");
     for index in 0..40 {
@@ -263,7 +264,7 @@ fn recursive_delete_is_atomic_when_a_descendant_is_open() {
     command(&mut shell, "cd ..");
     command(&mut shell, "cd ..");
     command(&mut shell, "rm -r TREE");
-    assert_eq!(command(&mut shell, "ls"), "");
+    assert_eq!(command(&mut shell, "ls"), ".\n..\n");
     assert_eq!(free_clusters(&shell), 65524);
     check_fats_and_fsinfo(&shell);
 }

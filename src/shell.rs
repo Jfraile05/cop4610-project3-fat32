@@ -1,3 +1,6 @@
+//! Shell state (current directory, open-file table) and command dispatch. The commands
+//! themselves live in `navigation.rs`, `files.rs`, and `modify.rs`.
+
 use std::path::Path;
 
 use crate::directory::Entry;
@@ -5,15 +8,22 @@ use crate::fat::FileSystem;
 use crate::lexer::{tokenize, Token};
 use crate::Result;
 
+/// One row of the open-file table.
 #[derive(Clone)]
 pub(crate) struct OpenFile {
+    /// Image offset of the file's directory entry. Two files with the same name in different
+    /// directories have different offsets, so this tells them apart.
     pub entry_offset: usize,
     pub name: String,
+    /// `-r`, `-w`, `-rw`, or `-wr`, as typed.
     pub mode: String,
+    /// Byte position for the next read or write.
     pub offset: u32,
+    /// Full path shown by `lsof`.
     pub path: String,
 }
 
+/// What a command prints, and whether the shell should exit afterwards.
 pub struct Output {
     pub bytes: Vec<u8>,
     pub exit: bool,
@@ -21,12 +31,15 @@ pub struct Output {
 
 pub struct Shell {
     pub fs: FileSystem,
+    /// Path from the root as (name, cluster) pairs. The first item is the root itself.
     pub(crate) directories: Vec<(String, u32)>,
+    /// Ten open-file slots. A slot keeps its index while other files open and close.
     pub(crate) opened: Vec<Option<OpenFile>>,
     image_name: String,
 }
 
 impl Shell {
+    /// Mounts the image and starts in the root directory with no files open.
     pub fn open(path: &Path) -> Result<Self> {
         let fs = FileSystem::open(path)?;
         let root = fs.disk.boot.root_cluster;
@@ -42,10 +55,12 @@ impl Shell {
         })
     }
 
+    /// Cluster of the current working directory.
     pub(crate) fn cwd(&self) -> u32 {
         self.directories.last().unwrap().1
     }
 
+    /// Current path inside the image, such as `/` or `/DIR/SUB/`.
     pub(crate) fn path(&self) -> String {
         let names: Vec<&str> = self
             .directories
@@ -60,10 +75,13 @@ impl Shell {
         }
     }
 
+    /// Prompt in the required `[IMAGE]/[PATH]/>` form.
     pub fn prompt(&self) -> String {
         format!("{}{}> ", self.image_name, self.path())
     }
 
+    /// Runs one command line. On success the changes are saved to the image. On any error,
+    /// the image, open-file table, and current directory go back to how they were before.
     pub fn execute(&mut self, line: &str) -> Result<Output> {
         if self.fs.disk.failed {
             return Err("Image I/O failed; the shell must close".into());
@@ -83,6 +101,7 @@ impl Shell {
         result
     }
 
+    /// Checks the argument count for the command name and calls its function.
     fn dispatch(&mut self, tokens: &[Token]) -> Result<Output> {
         let mut output = Output {
             bytes: Vec::new(),
@@ -167,6 +186,7 @@ impl Shell {
         Ok(output)
     }
 
+    /// Looks up `name` in the current directory and errors if it is a directory.
     pub(crate) fn file_entry(&self, name: &str) -> Result<Entry> {
         let entry = self.fs.lookup(self.cwd(), name)?;
         if entry.is_directory() {
@@ -175,6 +195,7 @@ impl Shell {
         Ok(entry)
     }
 
+    /// Open-table slot that holds this entry, if it is open.
     pub(crate) fn open_index(&self, entry: &Entry) -> Option<usize> {
         self.opened.iter().position(|slot| {
             slot.as_ref()
@@ -182,11 +203,13 @@ impl Shell {
         })
     }
 
+    /// Slot index of an open file, or an error if it is not open.
     pub(crate) fn require_open(&self, entry: &Entry) -> Result<usize> {
         self.open_index(entry)
             .ok_or_else(|| format!("{} is not open", entry.name()))
     }
 
+    /// Errors if the file is open (`mv`, `rm`, and `rmdir` need it closed).
     pub(crate) fn require_closed(&self, entry: &Entry) -> Result<()> {
         if self.open_index(entry).is_some() {
             return Err(format!("Close {} first", entry.name()));
@@ -194,6 +217,7 @@ impl Shell {
         Ok(())
     }
 
+    /// Looks up an entry that may be renamed, moved, or deleted: not `.`, `..`, or read-only.
     pub(crate) fn ordinary_entry(&self, name: &str) -> Result<Entry> {
         if name == "." || name == ".." {
             return Err("Cannot modify . or ..".into());
@@ -204,6 +228,7 @@ impl Shell {
     }
 }
 
+/// Errors with a usage message unless the command has exactly `count` words.
 fn arity(args: &[&str], count: usize, usage: &str) -> Result<()> {
     if args.len() != count {
         return Err(format!("Usage: {}", usage));
@@ -211,6 +236,7 @@ fn arity(args: &[&str], count: usize, usage: &str) -> Result<()> {
     Ok(())
 }
 
+/// Parses a size or offset argument. Only plain digits are accepted, so `-1` is an error.
 fn number(text: &str) -> Result<u64> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("Expected a nonnegative integer".into());

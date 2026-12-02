@@ -1,3 +1,6 @@
+//! In-memory copy of the image file. Each write remembers the original contents of the
+//! sectors it touches, so a failed command can be undone before anything reaches the file.
+
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -8,13 +11,18 @@ use crate::Result;
 
 pub struct Disk {
     file: File,
+    /// Entire image contents.
     bytes: Vec<u8>,
     pub boot: BootSector,
+    /// Sector start offset mapped to that sector's contents before the current command.
     original_sectors: BTreeMap<usize, Vec<u8>>,
+    /// Set when writing to the image file fails; the shell stops after that.
     pub failed: bool,
 }
 
 impl Disk {
+    /// Opens the image for reading and writing, loads it into memory, and parses the boot
+    /// sector. Fails if the file is missing, unreadable, or not FAT32.
     pub fn open(path: &Path) -> Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
@@ -36,10 +44,12 @@ impl Disk {
         })
     }
 
+    /// Size of the image file in bytes.
     pub fn size(&self) -> usize {
         self.bytes.len()
     }
 
+    /// Borrows `length` bytes at `offset`, refusing reads past the end of the volume.
     pub fn read(&self, offset: usize, length: usize) -> Result<&[u8]> {
         let end = offset.checked_add(length).ok_or("Image offset overflow")?;
         if end > self.boot.volume_bytes {
@@ -48,6 +58,8 @@ impl Disk {
         Ok(&self.bytes[offset..end])
     }
 
+    /// Changes bytes in memory only. The first time a sector is touched in a command, its
+    /// old contents are saved for `rollback` and so `commit` knows what to write.
     pub fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<()> {
         self.read(offset, bytes.len())?;
         if bytes.is_empty() {
@@ -65,6 +77,7 @@ impl Disk {
         Ok(())
     }
 
+    /// Restores every sector changed since the last commit.
     pub fn rollback(&mut self) {
         for (start, original) in &self.original_sectors {
             self.bytes[*start..*start + original.len()].copy_from_slice(original);
@@ -72,6 +85,8 @@ impl Disk {
         self.original_sectors.clear();
     }
 
+    /// Writes the changed sectors to the image file and syncs it. If the host write fails,
+    /// tries to put the old sectors back and marks the disk as failed.
     pub fn commit(&mut self) -> Result<()> {
         if self.original_sectors.is_empty() {
             return Ok(());

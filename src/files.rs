@@ -1,7 +1,12 @@
+//! Part 4 and `write` from Part 5: the open-file table and file I/O, plus the `dump` extra.
+
 use crate::shell::{OpenFile, Shell};
 use crate::Result;
 
 impl Shell {
+    /// `open FILENAME FLAGS`: puts the file in the first free slot of the open table with its
+    /// offset at 0. Errors on a bad mode, a missing file, a file that is already open, or a
+    /// full table.
     pub(crate) fn open_file(&mut self, name: &str, mode: &str) -> Result<()> {
         if !["-r", "-w", "-rw", "-wr"].contains(&mode) {
             return Err("Invalid mode; use -r, -w, -rw, or -wr".into());
@@ -27,6 +32,7 @@ impl Shell {
         Ok(())
     }
 
+    /// `close FILENAME`: frees the file's slot. Errors if it does not exist or is not open.
     pub(crate) fn close_file(&mut self, name: &str) -> Result<()> {
         let entry = self.file_entry(name)?;
         let index = self.require_open(&entry)?;
@@ -34,6 +40,7 @@ impl Shell {
         Ok(())
     }
 
+    /// `lsof`: prints index, name, mode, offset, and path for each open file.
     pub(crate) fn lsof(&self) -> String {
         if self.opened.iter().all(Option::is_none) {
             return "No files are open.\n".into();
@@ -50,6 +57,7 @@ impl Shell {
         result
     }
 
+    /// `lseek FILENAME OFFSET`: sets the offset. It may equal the file size but not exceed it.
     pub(crate) fn lseek(&mut self, name: &str, offset: u64) -> Result<()> {
         let entry = self.file_entry(name)?;
         let index = self.require_open(&entry)?;
@@ -60,6 +68,8 @@ impl Shell {
         Ok(())
     }
 
+    /// `read FILENAME SIZE`: returns up to SIZE bytes from the current offset, stopping at
+    /// end of file, then moves the offset past what was read.
     pub(crate) fn read(&mut self, name: &str, count: u64) -> Result<Vec<u8>> {
         let entry = self.file_entry(name)?;
         let index = self.require_open(&entry)?;
@@ -72,6 +82,8 @@ impl Shell {
         Ok(data)
     }
 
+    /// `write FILENAME "STRING"`: writes at the current offset, growing the file if needed,
+    /// then moves the offset past the written bytes.
     pub(crate) fn write(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         let mut entry = self.file_entry(name)?;
         let index = self.require_open(&entry)?;
@@ -84,6 +96,8 @@ impl Shell {
         Ok(())
     }
 
+    /// `dump FILENAME` (extra credit): prints the whole file in hex, 16 bytes per line. The
+    /// file does not need to be open, and its offset is not changed.
     pub(crate) fn dump(&self, name: &str) -> Result<String> {
         let entry = self.file_entry(name)?;
         let bytes = self.fs.read_file(&entry, 0, entry.size() as u64)?;

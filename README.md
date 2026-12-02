@@ -69,7 +69,7 @@ working.img/> exit
 | `info` | Prints the six requested boot-sector and image fields. |
 | `exit` | Closes the shell. |
 | `cd DIRNAME` | Changes directory. Supports `.` and `..`. |
-| `ls` | Lists short names in the current directory. |
+| `ls` | Lists short names in the current directory, including `.` and `..`. |
 | `mkdir DIRNAME` | Creates a directory with `.` and `..` entries. |
 | `creat FILENAME` | Creates an empty file without allocating a data cluster. |
 | `open FILENAME FLAGS` | Opens a file with `-r`, `-w`, `-rw`, or `-wr`, starting at offset zero. |
@@ -90,8 +90,8 @@ entries in the current directory, not paths. Names cannot contain spaces. Long-n
 skipped when listing; their short aliases remain usable. Renaming or deleting an entry also removes
 its old long-name records.
 
-The root directory normally has no physical `.` or `..` entries. `ls` shows those entries in
-subdirectories, where they exist. `cd ..` at the root stays at the root.
+FAT32 does not store `.` or `..` entries in the root directory, so `ls` prints them there to match
+subdirectories. `cd ..` at the root stays at the root.
 
 At most ten files can be open. Slot numbers remain stable when another file closes. Files with the
 same name in different directories have separate slots. Opening a file in write mode does not
@@ -175,9 +175,9 @@ shell. The mount checks also reject broken chains, shared clusters, and inconsis
 
 ## Extra credit
 
-The entire project is implemented in Rust, satisfying the language condition described in Ryan
-Schmidt's December 1 clarification, assuming Project 2 was completed in C. The lecture's optional
-`dump` and `rm -r` commands are implemented as well.
+The entire project is implemented in Rust. This satisfies the language condition in Ryan Schmidt's
+December 1 clarification, because our Project 2 (the kernel elevator module) was written in C. The
+lecture's optional `dump` and `rm -r` commands are implemented as well.
 
 ## Testing and limitations
 
